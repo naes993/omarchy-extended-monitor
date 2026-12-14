@@ -7,6 +7,8 @@ import re
 import signal
 import subprocess
 import sys
+import threading
+import time
 from contextlib import suppress
 from pathlib import Path
 
@@ -22,6 +24,7 @@ PROFILES = {
 }
 DEFAULT_PROFILE = "3"
 WORKSPACE = 6
+DEFAULT_MODE = dict(width=2560, height=1440, hiDPI=True)
 
 
 def notify(message):
@@ -125,6 +128,19 @@ def dimensions():
     return info, displays[0] if displays else None
 
 
+def display_mode(display):
+    if not display or display.get("id") != "virtual" or display.get("isVirtual") is not True:
+        return None
+    w, h = display.get("width"), display.get("height")
+    if not all(type(n) is int and n > 0 for n in (w, h)):
+        return None
+    pixels = (display.get("pixelWidth"), display.get("pixelHeight"))
+    for scale in (1, 2):
+        if pixels == (w * scale, h * scale) and max(pixels) <= 8192:
+            return dict(width=w, height=h, hiDPI=scale == 2)
+    return None
+
+
 class Viewer:
     def __init__(self):
         self.child = None
@@ -132,6 +148,52 @@ class Viewer:
         self.session = None
         self.owns_display = False
         self.resuming = False
+        self.landscape = DEFAULT_MODE.copy()
+        self.retry_after = 0
+        self.mode_lock = threading.Lock()
+        self.finished = threading.Event()
+
+    def check_landscape(self):
+        # A reconnect can replace the stream without another "ready" message.
+        session = self.session
+        if not session or not self.owns_display or self.stopping:
+            return
+        status, display = dimensions()
+        if not any(s.get("id") == session and s.get("connectionState") == "connected"
+                   for s in status.get("sessions", [])):
+            return
+        mode = display_mode(display)
+        if not mode:
+            return
+        # Discard stale reads and serialize mode changes with session teardown.
+        with self.mode_lock:
+            if self.session != session or self.stopping or self.finished.is_set():
+                return
+            if mode["width"] > mode["height"]:
+                self.landscape = mode
+                return
+            # TailRemote reuses the virtual ID. Only undo a reported resize.
+            if display.get("canRestore") is not True or time.monotonic() < self.retry_after:
+                return
+            self.retry_after = time.monotonic() + 10
+            restored = monitor.mac("displays/virtual/mode", self.landscape)
+            if display_mode(restored) != self.landscape:
+                raise RuntimeError("Unexpected virtual display mode")
+            print("Restored landscape", self.landscape["width"], "x", self.landscape["height"])
+
+    def watch_landscape(self):
+        failed = False
+        while not self.finished.wait(4 if failed else 2):
+            try:
+                self.check_landscape()
+                if failed:
+                    print("Display checks resumed")
+                failed = False
+            except Exception as exc:
+                # The video and pointer should survive a failed status request.
+                if not failed:
+                    print("Display check failed, retrying:", type(exc).__name__, file=sys.stderr)
+                failed = True
 
     def stop(self, *_):
         self.stopping = True
@@ -142,12 +204,13 @@ class Viewer:
             self.child.terminate()
 
     def close_session(self):
-        if self.session:
+        with self.mode_lock:
+            session, self.session = self.session, None
+        if session:
             try:
-                monitor.mac("sessions/" + self.session, method="DELETE")
+                monitor.mac("sessions/" + session, method="DELETE")
             except Exception as exc:
                 print("Session cleanup failed", exc, file=sys.stderr)
-            self.session = None
 
     def acquire_display(self):
         info, virtual = dimensions()
@@ -163,7 +226,7 @@ class Viewer:
             self.resuming = True
         else:
             resume.unlink(missing_ok=True)
-            virtual = monitor.mac("displays", dict(width=2560, height=1440, hiDPI=True))
+            virtual = monitor.mac("displays", DEFAULT_MODE)
             if not monitor.our_geometry(virtual):
                 raise RuntimeError("Unexpected display size. Check TailRemote on the MacBook.")
             self.owns_display = True
@@ -229,7 +292,7 @@ class Viewer:
             return 0
         return child.wait(timeout=4)
 
-    def run(self, profile, allow_scanout):
+    def run(self, profile, allow_scanout, lock_landscape=True):
         signal.signal(signal.SIGTERM, self.stop)
         signal.signal(signal.SIGINT, self.stop)
         local, remote = monitor.addresses()
@@ -244,11 +307,14 @@ class Viewer:
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             if self.stopping:
                 self.stop()
+            elif lock_landscape:
+                threading.Thread(target=self.watch_landscape, name="landscape", daemon=True).start()
             result = self.receive_loop(display_id)
             if result and not self.stopping:
                 raise RuntimeError("The native viewer stopped. Check the MacBook and its connection.")
             return 0
         finally:
+            self.finished.set()
             self.terminate_child()
             if self.child:
                 with suppress(BrokenPipeError):
@@ -271,6 +337,8 @@ def main():
     parser.add_argument("--host", help="TailRemote HTTPS origin on your tailnet")
     parser.add_argument("--check", action="store_true", help="Read host status and exit")
     parser.add_argument("--direct-scanout", action="store_true")
+    parser.add_argument("--no-landscape-lock", action="store_true",
+                        help="Allow other viewers to resize the virtual display to portrait or square")
     parser.add_argument("--restore-scanout", action="store_true")
     parser.add_argument("--fullscreen", type=int, metavar="LAUNCHER_PID")
     args = parser.parse_args()
@@ -294,7 +362,7 @@ def main():
             print("TailRemote reachable. Screen recording allowed:", bool(info.get("screenRecording")))
             print("Existing virtual display:", bool(virtual))
             return 0 if info.get("screenRecording") else 1
-        return viewer.run(args.profile, args.direct_scanout)
+        return viewer.run(args.profile, args.direct_scanout, not args.no_landscape_lock)
     except Exception as exc:
         if viewer.stopping and isinstance(exc, BrokenPipeError):
             return 0

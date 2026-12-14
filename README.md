@@ -4,7 +4,7 @@
 
 Drag a Mac window onto the iMac, keep typing on the MacBook, and use its trackpad to select text. The Mac desktop lives on **Omarchy workspace 6**. Switch to workspaces 1–5 for Linux apps and come back without disconnecting.
 
-[How the pointer works](#how-the-pointer-works) · [Quick start](#quick-start) · [Controls](#controls) · [Troubleshooting](#troubleshooting)
+[How the pointer works](#how-the-pointer-works) · [Quick start](#quick-start) · [Landscape lock](#landscape-lock) · [Controls](#controls) · [Troubleshooting](#troubleshooting)
 
 This experimental companion uses [TailRemote](https://github.com/LewisOrton/tailremote) by [Lewis Orton](https://lewiso.com/about) to create and stream an extra macOS display. It adds a native Wayland viewer and an optional Mac pointer helper. Both run alongside the unmodified TailRemote app.
 
@@ -106,6 +106,24 @@ app="$HOME/Applications/Extended Monitor Pointer.app"
 > [!IMPORTANT]
 > The helper listens on UDP port `47371` at the configured Mac Tailscale address. It relies on Tailscale for encryption and peer identity. Any process on the allowed Linux peer with access to that port can request pointer updates independently of a TailRemote session. Only configure a receiver you trust. Pressing <kbd>C</kbd> changes how the cursor is drawn. Quit **MonitorPointer** in Activity Monitor to stop sharing pointer updates.
 
+## Landscape lock
+
+Left a window on the iMac? Open **TailRemote Display** from your iPad to get to it. TailRemote can resize the shared desktop to a tall, narrow shape even with the iPad in landscape. Both screens may briefly show that layout.
+
+**Landscape lock is on by default.** While the Omarchy viewer is connected, it checks the virtual display about every two seconds. If TailRemote reports a restorable portrait or square resize, the viewer brings back the last landscape dimensions and HiDPI setting. Other landscape sizes stay as selected. The lock follows the viewer across reconnects and profile switches.
+
+The lock leaves physical monitors and iPad rotation settings alone. A resize can briefly move windows, and repeated corrections are limited to one every ten seconds. Closing the Omarchy viewer stops the checks. To allow portrait mode for a session, start the viewer with the lock disabled.
+
+```sh
+python3 native/launch.py --no-landscape-lock
+```
+
+Already installed the desktop launcher? After updating the repository, close the viewer when convenient and copy the updated launcher from the project root on Omarchy. The change takes effect at the next launch.
+
+```sh
+install -m644 native/launch.py "$HOME/.local/share/extended-monitor/native/"
+```
+
 ## Controls
 
 Use the **Omarchy keyboard** with the viewer focused. The Mac keyboard and trackpad continue to control Mac apps.
@@ -119,7 +137,7 @@ Use the **Omarchy keyboard** with the viewer focused. The Mac keyboard and track
 | <kbd>S</kbd> | Toggle sharpening |
 | <kbd>Esc</kbd> | Disconnect and release the temporary display when safe |
 
-The Mac desktop stays at **2560 × 1440 HiDPI** across all profiles. Switching profiles reconnects the video while preserving the window layout. Each profile requests 60 fps. Actual frame rates depend on the hardware and what's moving on screen.
+The Mac desktop starts at **2560 × 1440 HiDPI**. Switching profiles reconnects the video while preserving the window layout. Each profile requests 60 fps. Actual frame rates depend on the hardware and what's moving on screen.
 
 <details>
 <summary>Optional startup and display settings</summary>
@@ -152,6 +170,7 @@ Open **Extended Monitor** from the launcher. Opening it again restores full-scre
 
 | Symptom | What to check |
 | --- | --- |
+| The desktop stays narrow after opening it on an iPad. | Check that the Omarchy viewer is connected and running the updated launcher with [landscape lock](#landscape-lock) enabled. TailRemote must report a restorable display mode. |
 | The pointer crosses the wrong edge. | Move **TailRemote Display** in macOS display settings to match the physical layout. |
 | Pressing <kbd>C</kbd> makes no difference. | Check that **MonitorPointer** is running, that the Mac IP comes first in `peers`, and that the receiver can reach UDP `47371`. Look for `cursor=separate` or `Cursor separate` in the viewer output. |
 | The cursor shape looks wrong. | Press <kbd>C</kbd> to use the embedded cursor. The helper relies on legacy macOS cursor APIs. Quit the helper before editing its configuration or rebuilding it. |
