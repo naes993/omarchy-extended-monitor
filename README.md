@@ -1,65 +1,136 @@
 # Extended Monitor for Omarchy
 
-Turn an old iMac running Omarchy into a 4K extended display for a MacBook. Drag a window onto the iMac and keep using the MacBook's keyboard and trackpad. The iMac can still run its own Linux apps on other workspaces.
+**Give an old iMac a second job as a 4K display for your MacBook.**
 
-This is an experimental, unofficial companion to [TailRemote](https://github.com/LewisOrton/tailremote) by [Lewis Orton](https://lewiso.com/about). TailRemote creates the virtual display and streams the video. This project adds a native Wayland viewer and an optional macOS pointer helper. It leaves the TailRemote app unchanged.
+Drag a Mac window onto the iMac, keep typing on the MacBook, and use its trackpad to select text. The Mac desktop lives on **Omarchy workspace 6**. Switch to workspaces 1–5 for Linux apps and come back without disconnecting.
 
-## Why the pointer feels different
+[How the pointer works](#how-the-pointer-works) · [Quick start](#quick-start) · [Controls](#controls) · [Troubleshooting](#troubleshooting)
 
-When the pointer travels inside the video, moving it over a line of text means waiting for the next video frame. The [Mac helper](native/pointer.m) sends the pointer position, shape and hotspot separately. The [viewer](native/pointer.hpp) can redraw the pointer on top of the last decoded frame while the next one is still being encoded. Dragged windows and text highlights still move at the video rate.
+This experimental companion uses [TailRemote](https://github.com/LewisOrton/tailremote) by [Lewis Orton](https://lewiso.com/about) to create and stream an extra macOS display. It adds a native Wayland viewer and an optional Mac pointer helper. Both run alongside the unmodified TailRemote app.
 
-To feel the difference, move the Mac pointer over small text, press **C** on the Linux keyboard, then try again. You can switch back without reconnecting.
+**Tested setup** · Apple silicon MacBook · TailRemote 2.0.0 · 27-inch Intel iMac running Omarchy · Wired Ethernet
 
-The prototype ran on an Apple silicon MacBook with TailRemote 2.0.0 and a 27-inch Intel iMac running Omarchy over wired Ethernet. The iMac displayed a 3840 × 2160 stream. The desktop was extended over the network, with no video input cable required.
+## How the pointer works
 
-## Try the viewer
+Imagine moving the cursor between two letters in a document. When the cursor is part of the video, you have to wait for the Mac to capture and encode a new frame, send it across the network, and let the iMac decode it. Even on a fast connection, that delay can make the mouse feel *floaty*.
 
-Use two trusted devices on the same Tailscale network. Start TailRemote on the Mac, grant screen recording, and verify its HTTPS address is reachable from Linux. Close other virtual display sessions before starting. The launcher checks the host certificate and expects a ts.net URL.
+**The iMac can draw the cursor before the next video frame arrives.** With the helper running, the picture and the pointer travel separately over Tailscale.
 
-Use Omarchy with a Lua-based Hyprland, Wayland, Python 3.11+, the Tailscale CLI, a C++20 compiler, make, pkgconf, libdatachannel with media support, FFmpeg, SDL3, libepoxy, wayland-protocols, libdrm and libva. The receiver requires VA-API decoding and NV12 DMA-BUF export on `/dev/dri/renderD128` plus EGL import. There is no software decoder.
+```mermaid
+flowchart LR
+    A["TailRemote on Mac"] -->|"Desktop video · WebRTC"| B["Latest decoded frame"]
+    C["Mac pointer helper"] -->|"Position and shape · UDP"| D["Local cursor"]
+    B --> E["Omarchy viewer"]
+    D --> E
+```
 
-From the project root on Linux, replace the example address with the Mac's TailRemote origin.
+1. **The Mac handles input.** You move the Mac's mouse or trackpad. macOS decides where the pointer is and what you click. The viewer sends no clicks, keystrokes or clipboard contents.
+2. **The helper tracks the pointer.** The helper sends the pointer's position as a fraction of the virtual display's width and height. When the arrow changes to an I-beam over text, it also sends the new cursor image and its *hotspot*, the exact point macOS uses for a click.
+3. **The iMac draws one cursor.** The viewer asks TailRemote to leave the cursor out of the video. It scales the coordinates to the screen, aligns the hotspot, and draws the cursor over the latest frame. When the pointer leaves the virtual display, the overlay disappears.
+
+This makes it easier to aim between letters. When you drag a window or select text, the window or highlight can still trail the pointer slightly because it travels in the video.
+
+> [!TIP]
+> **Compare both modes in the same document.** With the helper running, move the Mac pointer slowly across a line of small text. Press <kbd>C</kbd> on the **Omarchy keyboard** to switch to the embedded cursor and repeat. Press <kbd>C</kbd> again to switch back. The stream stays connected.
+
+<details>
+<summary>Inside the pointer protocol</summary>
+
+The [viewer](native/pointer.hpp) sends a subscription with a random per-launch token every 300 ms. The [Mac helper](native/pointer.m) sends the cursor image separately from its position. Each position update carries just 28 bytes of UDP payload.
+
+| Message | What it does |
+| --- | --- |
+| `MON1` | Starts or renews the subscription from the configured Linux peer. |
+| `POS1` | Carries a sequence number, coordinates scaled to 0–65535, and display availability. Hidden coordinates tell the viewer to remove the overlay. |
+| `IMG1` | Carries a fragment of the cursor image, its dimensions and hotspot. The viewer waits for all fragments before replacing the image. |
+
+The [receiver](native/receiver.cpp) checks for a fresh position just before [drawing](native/surface.hpp). If position updates stop for about 550 ms, it asks TailRemote to put the cursor back in the video. It switches back automatically when the helper recovers, unless you've selected the embedded cursor. The helper stops sampling about 1.1 seconds after the last subscription.
+
+</details>
+
+## Quick start
+
+### 1. Check both machines
+
+| Component | Requirements |
+| --- | --- |
+| **Mac** | Start [TailRemote](https://github.com/LewisOrton/tailremote#quick-start), allow Screen Recording, and close other virtual display sessions. The optional helper needs macOS 13+ and Apple's Command Line Tools. |
+| **Omarchy** | Wayland, Lua-based Hyprland, Python 3.11+, the Tailscale CLI and a GPU with VA-API decoding, NV12 DMA-BUF export on `/dev/dri/renderD128` and EGL import. Hardware decoding is required. |
+| **Network** | Both devices on the same trusted Tailscale network. Verify that you can open the Mac's TailRemote HTTPS address from Omarchy. The launcher expects a `ts.net` hostname and a valid certificate. |
+
+Clone the project on Omarchy. If you want the independent cursor, clone it on the Mac too. Run the commands below from the project root on the indicated machine.
+
+```sh
+git clone https://github.com/naes993/omarchy-extended-monitor.git
+cd omarchy-extended-monitor
+```
+
+### 2. Start the viewer on Omarchy
+
+Build dependencies include a C++20 compiler, make, pkgconf, libdatachannel with media support, FFmpeg, SDL3, libepoxy, Wayland, wayland-protocols, libdrm and libva.
+
+Replace the example URL with the Mac's TailRemote address, including the port. The `--check` command reads the host status without creating a display.
 
 ```sh
 make -C native
 mkdir -p ~/.config/extended-monitor
 printf '%s\n' 'https://mac.example.ts.net:7443' > ~/.config/extended-monitor/host
 python3 native/launch.py --check
+```
+
+If the check succeeds, start the viewer. For a GPU that only decodes H.264, add `--profile 1`.
+
+```sh
 python3 native/launch.py
 ```
 
-The check reads status without creating a display. The viewer opens full-screen on workspace 6. Arrange the new display in macOS System Settings → Displays. The Mac sees a 2560 × 1440 HiDPI desktop even when you change video profiles. Use the Linux keyboard for viewer controls.
+On the Mac, open **System Settings → Displays → Arrange**. Place **TailRemote Display** where the iMac sits on your desk. Move the Mac pointer across that edge and drag a window over. You can use the embedded cursor without installing the helper.
 
-| Key | Action |
-| --- | --- |
-| 3 | 3840 × 2160 HEVC, default |
-| 2 | 3072 × 1728 H.264 |
-| 1 | 2560 × 1440 H.264 |
-| C | Compare separate and embedded cursor rendering |
-| S | Toggle sharpening |
-| Esc | Close the stream and release the temporary display when safe |
+### 3. Add the optional pointer helper on the Mac
 
-For H.264 hardware, start with `--profile 1`. All profiles request 60 fps. Actual rates vary. The optional `--direct-scanout` flag temporarily enables Hyprland's global direct scanout setting when disabled. The launcher tries to restore it on exit. Local power and lock timers stay under your control.
-
-## Add the independent pointer
-
-The viewer uses TailRemote's embedded pointer until the optional Mac helper responds. Use macOS 13+ with Apple command line tools. On the Mac, create `~/.config/extended-monitor/peers` containing exactly two lines. Enter the Mac's Tailscale IPv4 address first and the Linux receiver's Tailscale IPv4 address second. Copy the addresses from Tailscale on each computer. Run these commands from the project root on the Mac.
+Create a file with **two lines**, each containing a Tailscale IPv4 address. Put the **Mac first** and the **Omarchy machine second**. You can copy both addresses from Tailscale.
 
 ```sh
 mkdir -p ~/.config/extended-monitor
 nano ~/.config/extended-monitor/peers
+```
+
+Build the app, check the addresses and launch it. The locally signed helper runs without a window. The viewer picks it up automatically.
+
+```sh
 bash native/build-pointer.sh
 app="$HOME/Applications/Extended Monitor Pointer.app"
 "$app/Contents/MacOS/MonitorPointer" --check-config && open "$app"
 ```
 
-The locally signed app runs without a window. Move the Mac pointer across text on the virtual screen and press C on Linux to compare. The viewer falls back to the video cursor if updates stop. The helper uses legacy macOS cursor APIs, so some glyphs or future OS versions may behave differently. Quit MonitorPointer via Activity Monitor before editing the configuration or rebuilding. Its executable accepts `--enable-login`, `--login-status` and `--disable-login` for optional login registration.
+> [!IMPORTANT]
+> The helper listens on UDP port `47371` at the configured Mac Tailscale address. It relies on Tailscale for encryption and peer identity. Any process on the allowed Linux peer with access to that port can request pointer updates independently of a TailRemote session. Only configure a receiver you trust. Pressing <kbd>C</kbd> changes how the cursor is drawn. Quit **MonitorPointer** in Activity Monitor to stop sharing pointer updates.
 
-The helper binds UDP 47371 on the specified Mac Tailscale address and accepts subscriptions from the specified Linux IP. It relies on Tailscale for encryption and peer identity. Anyone on that trusted receiver who can reach the port can request pointer updates independently of the TailRemote session. Keep access restricted to the two devices. The helper reports position and glyph on the active, unmirrored TailRemote Display and hides the pointer elsewhere. It stops sampling shortly after subscriptions stop. The viewer sends no clicks, keystrokes or clipboard contents.
+## Controls
 
-## Optional Omarchy launcher
+Use the **Omarchy keyboard** with the viewer focused. The Mac keyboard and trackpad continue to control Mac apps.
 
-After the manual test, quit with Esc. Run on Linux from the project root.
+| Key | Action |
+| --- | --- |
+| <kbd>3</kbd> | **Sharp** · 3840 × 2160 HEVC, the default |
+| <kbd>2</kbd> | **Balanced** · 3072 × 1728 H.264 |
+| <kbd>1</kbd> | **Fast** · 2560 × 1440 H.264 |
+| <kbd>C</kbd> | Switch between independent and embedded cursor rendering |
+| <kbd>S</kbd> | Toggle sharpening |
+| <kbd>Esc</kbd> | Disconnect and release the temporary display when safe |
+
+The Mac desktop stays at **2560 × 1440 HiDPI** across all profiles. Switching profiles reconnects the video while preserving the window layout. Each profile requests 60 fps. Actual frame rates depend on the hardware and what's moving on screen.
+
+<details>
+<summary>Optional startup and display settings</summary>
+
+**Mac login.** Run the following on the Mac to start the helper at login. Replace `--enable-login` with `--login-status` to check it or `--disable-login` to undo it.
+
+```sh
+"$HOME/Applications/Extended Monitor Pointer.app/Contents/MacOS/MonitorPointer" --enable-login
+```
+
+**Omarchy launcher.** Close the manual viewer with <kbd>Esc</kbd>, then install the built receiver and user service from the project root on Omarchy.
 
 ```sh
 dest="$HOME/.local/share/extended-monitor/native"
@@ -71,11 +142,26 @@ install -m644 native/extended-monitor.desktop ~/.local/share/applications/
 systemctl --user daemon-reload
 ```
 
-Open Extended Monitor in the launcher. Opening it again restores full-screen on workspace 6. To disconnect, use Esc or `systemctl --user stop extended-monitor`. After a connection failure check TailRemote for a leftover virtual display. Avoid replacing the display mid-session because the host reuses the virtual display ID.
+Open **Extended Monitor** from the launcher. Opening it again restores full-screen on workspace 6. To disconnect, use <kbd>Esc</kbd> or `systemctl --user stop extended-monitor`.
 
-## Tests
+**Direct scanout.** Launch with `python3 native/launch.py --direct-scanout` to temporarily enable Hyprland's global direct scanout setting if disabled. The launcher tries to restore it on exit. Local power and lock timers remain under your control.
 
-Run on Linux from the source directory.
+</details>
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| The pointer crosses the wrong edge. | Move **TailRemote Display** in macOS display settings to match the physical layout. |
+| Pressing <kbd>C</kbd> makes no difference. | Check that **MonitorPointer** is running, that the Mac IP comes first in `peers`, and that the receiver can reach UDP `47371`. Look for `cursor=separate` or `Cursor separate` in the viewer output. |
+| The cursor shape looks wrong. | Press <kbd>C</kbd> to use the embedded cursor. The helper relies on legacy macOS cursor APIs. Quit the helper before editing its configuration or rebuilding it. |
+| The viewer won't start at 4K. | Try `python3 native/launch.py --profile 1` and check hardware decoding support. |
+| A virtual display remains after disconnecting. | Check TailRemote on the Mac and remove the unused display. Avoid replacing it mid-session because TailRemote reuses the virtual display ID. |
+
+<details>
+<summary>Run the tests</summary>
+
+On Omarchy, run the launcher tests and the local pointer protocol test.
 
 ```sh
 python3 -B -m unittest discover -s tests
@@ -83,13 +169,17 @@ g++ -std=c++20 -Inative tests/pointer-loopback.cpp -o pointer-test -ldatachannel
 ./pointer-test
 ```
 
-Run the peer configuration and simulated startup tests on macOS.
+On macOS, run the peer configuration and simulated startup tests.
 
 ```sh
 clang -fobjc-arc -Wall -mmacosx-version-min=13.0 -Inative -framework AppKit -framework CoreGraphics -framework ServiceManagement tests/pointer-startup.m -o pointer-test
 ./pointer-test
 ```
 
-## License
+</details>
 
-This companion is released under the [GNU Affero General Public License version 3](LICENSE). Install [TailRemote](https://github.com/LewisOrton/tailremote) separately. Thanks to Lewis Orton for building it. You can [support his work here](https://buymeacoffee.com/lewisorton).
+## Credits and license
+
+Thanks to [Lewis Orton](https://lewiso.com/about) for building [TailRemote](https://github.com/LewisOrton/tailremote). Its virtual display support made this project possible. You can [support his work here](https://buymeacoffee.com/lewisorton).
+
+Extended Monitor for Omarchy is an unofficial companion released under the [GNU Affero General Public License v3](LICENSE).
