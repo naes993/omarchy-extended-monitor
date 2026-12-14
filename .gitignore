@@ -1,0 +1,20 @@
+# Local configuration
+/host
+/peers
+.env
+.env.*
+*.local
+*.log
+.DS_Store
+
+# Native build products
+/native/presentation.c
+/native/presentation.h
+/native/presentation.o
+/native/receiver
+/native/receiver.tmp
+/pointer-test
+*.app/
+*.dSYM/
+__pycache__/
+*.pyc

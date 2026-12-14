@@ -1,0 +1,12 @@
+[Unit]
+Description=Extended Monitor for Omarchy
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/python3 -u %h/.local/share/extended-monitor/native/launch.py
+ExecReload=/usr/bin/python3 %h/.local/share/extended-monitor/native/launch.py --fullscreen $MAINPID
+ExecStopPost=/usr/bin/python3 %h/.local/share/extended-monitor/native/launch.py --restore-scanout
+KillMode=mixed
+TimeoutStopSec=45
+UMask=0077

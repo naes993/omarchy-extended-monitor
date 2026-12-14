@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Extended Monitor
+Comment=Extend the MacBook desktop onto this computer at 4K
+Keywords=MacBook;TailRemote;Display;Monitor;Omarchy;
+Icon=video-display
+StartupWMClass=local.omarchy.ExtendedMonitor
+Exec=systemctl --user reload-or-restart extended-monitor.service
+Terminal=false
+Categories=Utility;
+Actions=Stop;
+
+[Desktop Action Stop]
+Name=Disconnect Extended Monitor
+Exec=systemctl --user stop extended-monitor.service
